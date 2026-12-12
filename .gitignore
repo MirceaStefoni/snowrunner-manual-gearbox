@@ -1,0 +1,11 @@
+/build/
+/dist/
+/.tools/
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+/CLAUDE.md
+Thumbs.db
+desktop.ini
+*.log

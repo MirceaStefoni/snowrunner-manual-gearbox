@@ -1,0 +1,18 @@
+{
+  "first_x": 200,
+  "column_spacing": 120,
+  "rail_y": 250,
+  "upper_y": 145,
+  "lower_y": 355,
+  "high_x": 240,
+  "high_y": 40,
+  "high_bend_y": 115,
+  "low_x": 85,
+  "low_y": 190,
+  "low_plus_y": 110,
+  "low_minus_y": 280,
+  "unit": 2.8,
+  "footer_y": 410,
+  "anchor_x": 110,
+  "anchor_y": 60
+}
