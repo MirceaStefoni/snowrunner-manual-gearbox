@@ -5,6 +5,7 @@
 #include "proxy.hpp"
 #include "text.hpp"
 #include <windows.h>
+#include <MinHook.h>
 #include <dinput.h>
 #include <xinput.h>
 #include <algorithm>
@@ -72,7 +73,6 @@ struct Device {
 
 std::mutex mutex;
 Frame pending;
-std::uint64_t last_take{};
 std::atomic<bool> lever_held{};
 std::atomic<std::uint64_t> raw_seen{};
 Keys keys;
@@ -84,13 +84,27 @@ HWND device_window{};
 std::uint64_t enumerated{};
 std::vector<std::unique_ptr<Device>> devices;
 std::set<std::wstring> reported;
+std::atomic<void (*)()> ticker{};
+std::atomic<std::uint64_t> device_seen{};
+std::atomic<std::uint64_t> buffered_seen{};
+std::atomic<bool> device_reported{};
+std::atomic<bool> raw_used_reported{};
+
+using CreateDevice = HRESULT(WINAPI*)(void*, REFGUID, void**, LPUNKNOWN);
+using DeviceState = HRESULT(WINAPI*)(void*, DWORD, LPVOID);
+using DeviceData = HRESULT(WINAPI*)(void*, DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD);
+using Capabilities = HRESULT(WINAPI*)(void*, LPDIDEVCAPS);
+
+constexpr int hook_slots = 4;
+CreateDevice create_original[hook_slots]{};
+DeviceState state_original[hook_slots]{};
+DeviceData data_original[hook_slots]{};
+std::mutex hook_mutex;
+std::set<void*> hooked;
+std::set<void*> mice;
 
 void post(const Frame& frame) {
     std::lock_guard lock(mutex);
-    if (GetTickCount64() - last_take > 250) {
-        pending = {};
-        return;
-    }
     pending.toggle = pending.toggle || frame.toggle;
     pending.mouse_x = std::clamp(pending.mouse_x + frame.mouse_x, -5000.0, 5000.0);
     pending.mouse_y = std::clamp(pending.mouse_y + frame.mouse_y, -5000.0, 5000.0);
@@ -101,6 +115,102 @@ void post(const Frame& frame) {
         pending.direct = true;
         pending.gear = frame.gear;
     }
+}
+
+bool modifier_held() {
+    const int key = config().keyboard.modifier;
+    return key > 0 && key < 256 && (GetAsyncKeyState(key) & 0x8000) != 0;
+}
+
+void mouse_moved(double dx, double dy) {
+    if (!dx && !dy) return;
+    if (!config().mouse.enabled || !focused() || !modifier_held()) return;
+    Frame frame;
+    frame.mouse_x = dx;
+    frame.mouse_y = dy;
+    post(frame);
+}
+
+bool is_mouse(void* device) {
+    std::lock_guard lock(hook_mutex);
+    return mice.contains(device);
+}
+
+void device_moved(LONG dx, LONG dy) {
+    device_seen = GetTickCount64();
+    if (!device_reported.exchange(true)) log("Mouse movement comes from the game's DirectInput mouse");
+    mouse_moved(dx, dy);
+}
+
+template <int N>
+HRESULT WINAPI hook_state(void* device, DWORD size, LPVOID data) {
+    const HRESULT result = state_original[N](device, size, data);
+    if (SUCCEEDED(result) && data && (size == sizeof(DIMOUSESTATE) || size == sizeof(DIMOUSESTATE2)) && is_mouse(device) &&
+        GetTickCount64() - buffered_seen > 1000) {
+        const auto* state = static_cast<const DIMOUSESTATE*>(data);
+        device_moved(state->lX, state->lY);
+    }
+    return result;
+}
+
+template <int N>
+HRESULT WINAPI hook_data(void* device, DWORD size, LPDIDEVICEOBJECTDATA data, LPDWORD count, DWORD flags) {
+    const HRESULT result = data_original[N](device, size, data, count, flags);
+    if (SUCCEEDED(result) && data && count && *count && !(flags & DIGDD_PEEK) && size >= 2 * sizeof(DWORD) && is_mouse(device)) {
+        LONG dx = 0, dy = 0;
+        const auto* bytes = reinterpret_cast<const BYTE*>(data);
+        for (DWORD i = 0; i < *count; ++i) {
+            const auto* item = reinterpret_cast<const DIDEVICEOBJECTDATA*>(bytes + std::size_t(i) * size);
+            if (item->dwOfs == DIMOFS_X) dx += LONG(item->dwData);
+            else if (item->dwOfs == DIMOFS_Y) dy += LONG(item->dwData);
+        }
+        buffered_seen = GetTickCount64();
+        device_moved(dx, dy);
+    }
+    return result;
+}
+
+template <typename Fn, typename Detour>
+bool install(void* target, Fn* originals, const Detour (&detours)[hook_slots]) {
+    if (!target || hooked.contains(target)) return true;
+    for (int i = 0; i < hook_slots; ++i) {
+        if (originals[i]) continue;
+        if (MH_CreateHook(target, reinterpret_cast<void*>(detours[i]), reinterpret_cast<void**>(&originals[i])) != MH_OK) return false;
+        if (MH_EnableHook(target) != MH_OK) {
+            MH_RemoveHook(target);
+            originals[i] = nullptr;
+            return false;
+        }
+        hooked.insert(target);
+        return true;
+    }
+    return false;
+}
+
+void adopt(void* device) {
+    auto** table = *static_cast<void***>(device);
+    DIDEVCAPS caps{};
+    caps.dwSize = sizeof(caps);
+    if (FAILED(reinterpret_cast<Capabilities>(table[3])(device, &caps)) || GET_DIDEVICE_TYPE(caps.dwDevType) != DI8DEVTYPE_MOUSE) return;
+    static constexpr DeviceState states[hook_slots]{hook_state<0>, hook_state<1>, hook_state<2>, hook_state<3>};
+    static constexpr DeviceData datas[hook_slots]{hook_data<0>, hook_data<1>, hook_data<2>, hook_data<3>};
+    std::lock_guard lock(hook_mutex);
+    mice.insert(device);
+    if (!install(table[9], state_original, states) || !install(table[10], data_original, datas)) {
+        log("Cannot watch the game's DirectInput mouse");
+    }
+}
+
+template <int N>
+HRESULT WINAPI hook_create(void* self, REFGUID guid, void** device, LPUNKNOWN outer) {
+    const HRESULT result = create_original[N](self, guid, device, outer);
+    if (SUCCEEDED(result) && device && *device) {
+        try {
+            adopt(*device);
+        } catch (...) {
+        }
+    }
+    return result;
 }
 
 void stick(Frame& frame, double x, double y, double deadzone, double step) {
@@ -340,14 +450,11 @@ void raw_mouse(LPARAM parameter) {
     if (GetRawInputData(reinterpret_cast<HRAWINPUT>(parameter), RID_INPUT, &data, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)) return;
     if (data.header.dwType != RIM_TYPEMOUSE) return;
     raw_seen = GetTickCount64();
-    if (!config().mouse.enabled || !focused() || !keys.down(config().keyboard.modifier)) return;
+    if (GetTickCount64() - device_seen < 1000) return;
     const auto& mouse = data.data.mouse;
-    Frame frame;
-    if (!(mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
-        frame.mouse_x = mouse.lLastX;
-        frame.mouse_y = mouse.lLastY;
-    }
-    post(frame);
+    if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) return;
+    if ((mouse.lLastX || mouse.lLastY) && !raw_used_reported.exchange(true)) log("Mouse movement comes from raw input");
+    mouse_moved(mouse.lLastX, mouse.lLastY);
 }
 
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -362,10 +469,6 @@ void ensure_raw_mouse() {
     if (count && GetRegisteredRawInputDevices(list.data(), &count, sizeof(RAWINPUTDEVICE)) == UINT(-1)) return;
     for (const auto& device : list) {
         if (device.usUsagePage != 1 || device.usUsage != 2) continue;
-        if (device.hwndTarget != collector && !raw_reported) {
-            log("The game reads the mouse itself; mouse shifting uses HUD mouse movement");
-            raw_reported = true;
-        }
         return;
     }
     RAWINPUTDEVICE mouse{1, 2, RIDEV_INPUTSINK, collector};
@@ -390,15 +493,23 @@ DWORD WINAPI worker(void*) {
     type.lpszClassName = L"ManualGearboxInput";
     RegisterClassExW(&type);
     collector = CreateWindowExW(0, type.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, type.hInstance, nullptr);
-    std::uint64_t last = GetTickCount64(), raw_check = 0;
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    LARGE_INTEGER due{};
+    due.QuadPart = -40000;
+    if (timer) SetWaitableTimer(timer, &due, 4, nullptr, nullptr, FALSE);
+    std::uint64_t raw_check = 0;
+    double last = seconds();
     bool was_focused = false;
     for (;;) {
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, 4, QS_ALLINPUT);
+        if (timer) MsgWaitForMultipleObjects(1, &timer, FALSE, 20, QS_ALLINPUT);
+        else MsgWaitForMultipleObjects(0, nullptr, FALSE, 4, QS_ALLINPUT);
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
         const auto now = GetTickCount64();
-        const double elapsed = std::clamp((now - last) / 1000.0, 0.0, 0.05);
-        last = now;
+        const double clock = seconds();
+        const double elapsed = std::clamp(clock - last, 0.0, 0.05);
+        last = clock;
         if (collector && config().mouse.enabled && now - raw_check > 2000) {
             raw_check = now;
             ensure_raw_mouse();
@@ -406,18 +517,26 @@ DWORD WINAPI worker(void*) {
         const bool active = focused();
         if (active != was_focused) reset_edges();
         was_focused = active;
-        if (!active) continue;
-        Frame frame;
-        bool lever = false;
-        if (keys.pressed(config().toggle_key)) frame.toggle = true;
-        keyboard(frame, elapsed, lever);
-        controller(frame, elapsed, lever);
-        wheels(frame, elapsed, lever);
-        lever_held = lever;
-        post(frame);
+        if (active) {
+            Frame frame;
+            bool lever = false;
+            if (keys.pressed(config().toggle_key)) frame.toggle = true;
+            keyboard(frame, elapsed, lever);
+            controller(frame, elapsed, lever);
+            wheels(frame, elapsed, lever);
+            lever_held = lever;
+            post(frame);
+        } else {
+            lever_held = false;
+        }
+        if (auto tick = ticker.load()) tick();
     }
 }
 
+}
+
+void run(void (*tick)()) {
+    ticker = tick;
 }
 
 void start() {
@@ -428,19 +547,32 @@ Frame take() {
     std::lock_guard lock(mutex);
     Frame result = pending;
     pending = {};
-    last_take = GetTickCount64();
     result.lever = lever_held;
     return result;
 }
 
-void hud_mouse(double dx, double dy) {
-    if (!dx && !dy) return;
-    if (GetTickCount64() - raw_seen < 1000) return;
-    if (!config().mouse.enabled || !focused() || !keys.down(config().keyboard.modifier)) return;
-    Frame frame;
-    frame.mouse_x = dx;
-    frame.mouse_y = dy;
-    post(frame);
+double seconds() {
+    static const double frequency = [] {
+        LARGE_INTEGER value{};
+        QueryPerformanceFrequency(&value);
+        return double(value.QuadPart);
+    }();
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return double(value.QuadPart) / frequency;
+}
+
+const GUID directinput_w = IID_IDirectInput8W;
+const GUID directinput_a = IID_IDirectInput8A;
+
+void watch(void* object) {
+    if (!object) return;
+    const auto status = MH_Initialize();
+    if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) return;
+    static constexpr CreateDevice creates[hook_slots]{hook_create<0>, hook_create<1>, hook_create<2>, hook_create<3>};
+    auto** table = *static_cast<void***>(object);
+    std::lock_guard lock(hook_mutex);
+    install(table[3], create_original, creates);
 }
 
 bool focused() {

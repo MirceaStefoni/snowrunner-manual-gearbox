@@ -63,6 +63,7 @@ void load_config(const std::filesystem::path& file) {
     auto& m = c.mouse;
     m.enabled = flag(L"Mouse", L"Enabled", true);
     m.sensitivity = ratio(L"Mouse", L"Sensitivity", 100, 10, 1000);
+    m.snap = std::clamp(number(L"Mouse", L"SnapRadius", 34), 5, 80);
 
     auto& p = c.controller;
     p.enabled = flag(L"Controller", L"Enabled", true);

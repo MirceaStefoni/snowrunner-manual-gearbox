@@ -1,0 +1,56 @@
+name: Bug report
+description: Something doesn't work in game, or the game stays on the stock gearbox.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The log answers most questions, so please attach it.
+        It is at `%LOCALAPPDATA%\SnowRunnerManualGearbox\ManualGearbox.log` (paste that path into the Explorer address bar).
+  - type: input
+    id: mod-version
+    attributes:
+      label: Mod version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: game-version
+    attributes:
+      label: Game version
+      description: If you don't know it, write the date of the last game update you got.
+      placeholder: "1.907887.SNOW_DLC_19"
+    validations:
+      required: true
+  - type: dropdown
+    id: input
+    attributes:
+      label: Input you were using
+      multiple: true
+      options:
+        - Mouse
+        - Keyboard
+        - Xbox-style controller
+        - Wheel with H-shifter
+    validations:
+      required: true
+  - type: input
+    id: truck
+    attributes:
+      label: Truck and gearbox
+      placeholder: "Chevrolet CK1500, off-road gearbox"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Drag the ManualGearbox.log file here, or paste its contents.
+      render: text
+    validations:
+      required: true

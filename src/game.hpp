@@ -3,6 +3,8 @@
 namespace mg::game {
 
 bool attach();
+void* current_vehicle();
+int max_gear(void* vehicle);
 bool valid(void* vehicle);
 int gear(void* vehicle);
 bool automatic_mode(void* vehicle);

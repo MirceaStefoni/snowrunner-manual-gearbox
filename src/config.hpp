@@ -16,6 +16,7 @@ struct KeyboardConfig {
 struct MouseConfig {
     bool enabled{};
     double sensitivity{};
+    double snap{};
 };
 
 struct ControllerConfig {

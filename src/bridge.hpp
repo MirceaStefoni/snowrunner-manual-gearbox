@@ -8,7 +8,6 @@ struct Report {
     bool alive{};
     bool shown{};
     int caps{-1};
-    double scale{0.36};
     double angle{};
 };
 
@@ -19,6 +18,7 @@ struct State {
     int mode{};
     int gear{};
     bool lever{};
+    int grab{};
     double cursor_x{};
     double cursor_y{};
 };

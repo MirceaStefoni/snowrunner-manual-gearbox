@@ -1,5 +1,4 @@
 #include "bridge.hpp"
-#include "input.hpp"
 #include "log.hpp"
 #include "model.hpp"
 #include "text.hpp"
@@ -29,13 +28,14 @@ const char* part_names[] = {"pass_r", "pass_h", "pass_l", "pass_n", "pass_a", "e
 std::mutex mutex;
 std::filesystem::path folder;
 std::wstring folder_key;
-std::filesystem::path state_file;
-std::string written;
+constexpr int slots = 4;
 State state;
 std::uint64_t published{};
 Report last;
 std::uint64_t last_request{};
+std::uint64_t last_shown{};
 int last_parts{-1};
+long long slot_sequence[slots]{-1, -1, -1, -1};
 
 int caps_from(int parts) {
     int caps = 0;
@@ -64,21 +64,23 @@ std::string render() {
     const bool fresh = GetTickCount64() - published < 1000;
     std::ostringstream out;
     out << "v=1&active=" << (fresh && state.active ? 1 : 0) << "&count=" << state.count << "&caps=" << state.caps
-        << "&mode=" << state.mode << "&gear=" << state.gear << "&lever=" << (state.lever ? 1 : 0)
+        << "&mode=" << state.mode << "&gear=" << state.gear << "&lever=" << (state.lever ? 1 : 0) << "&grab=" << state.grab
         << "&cx=" << std::lround(state.cursor_x) << "&cy=" << std::lround(state.cursor_y) << "\n";
     return out.str();
 }
 
-void write_state() {
-    auto text = render();
-    if (text == written && std::filesystem::exists(state_file)) return;
-    auto temporary = state_file;
-    temporary += L".tmp";
-    FILE* stream = _wfopen(temporary.c_str(), L"wb");
-    if (!stream) return;
-    std::fwrite(text.data(), 1, text.size(), stream);
-    std::fclose(stream);
-    if (MoveFileExW(temporary.c_str(), state_file.c_str(), MOVEFILE_REPLACE_EXISTING)) written = text;
+std::filesystem::path slot_file(int slot) {
+    return folder / (L"state_" + std::to_wstring(slot) + L".txt");
+}
+
+void write_slot(int slot) {
+    const auto text = render();
+    HANDLE file = CreateFileW(slot_file(slot).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD done{};
+    WriteFile(file, text.data(), DWORD(text.size()), &done, nullptr);
+    CloseHandle(file);
 }
 
 bool parse(const std::wstring& name, std::vector<long long>& values) {
@@ -94,7 +96,7 @@ bool parse(const std::wstring& name, std::vector<long long>& values) {
             return false;
         }
     }
-    return values.size() == 7;
+    return values.size() == 5 && values[0] >= 0;
 }
 
 }
@@ -103,10 +105,11 @@ void init(const std::filesystem::path& target) {
     std::lock_guard lock(mutex);
     folder = target;
     folder_key = folded(normalized(folder.wstring()));
-    state_file = folder / L"state.txt";
     std::error_code error;
     std::filesystem::create_directories(folder, error);
-    write_state();
+    std::filesystem::remove(folder / L"state.txt", error);
+    std::filesystem::remove(folder / L"state.txt.tmp", error);
+    for (int slot = 0; slot < slots; ++slot) write_slot(slot);
 }
 
 std::string url_prefix() {
@@ -122,29 +125,33 @@ bool request(const std::wstring& path, bool open, std::filesystem::path& reply) 
     if (open) {
         const int flags = int(values[1]);
         const int parts = int(values[2]);
-        last.shown = flags & 1;
-        if (last.shown) {
+        const auto now = GetTickCount64();
+        if (flags & 1) {
+            last_shown = now;
             last.caps = caps_from(parts);
             if (parts != last_parts) {
                 last_parts = parts;
                 describe_parts(parts);
             }
         }
-        if (values[3] > 0) last.scale = values[3] / 1000.0;
         last.angle = values[4] * 3.14159265358979323846 / 180.0;
-        last_request = GetTickCount64();
-        input::hud_mouse(double(values[5]), double(values[6]));
+        last_request = now;
     }
-    write_state();
-    reply = state_file;
+    const int slot = int(values[0] % slots);
+    if (slot_sequence[slot] != values[0]) {
+        slot_sequence[slot] = values[0];
+        write_slot(slot);
+    }
+    reply = slot_file(slot);
     return true;
 }
 
 Report report() {
     std::lock_guard lock(mutex);
     Report result = last;
-    result.alive = last_request && GetTickCount64() - last_request < 1000;
-    if (!result.alive) result.shown = false;
+    const auto now = GetTickCount64();
+    result.alive = last_request && now - last_request < 1000;
+    result.shown = result.alive && last_shown && now - last_shown < 500;
     return result;
 }
 

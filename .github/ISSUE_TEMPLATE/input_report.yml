@@ -1,0 +1,43 @@
+name: Input test report
+description: Tell us how keyboard, controller or wheel shifting works for you.
+labels: ["input"]
+body:
+  - type: markdown
+    attributes:
+      value: Only mouse shifting has been tested so far. A short report on any other input helps a lot, even if everything worked.
+  - type: dropdown
+    id: input
+    attributes:
+      label: Input
+      options:
+        - Keyboard
+        - Xbox-style controller
+        - Wheel with H-shifter
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device model
+      placeholder: "Logitech G29 with Driving Force Shifter"
+  - type: dropdown
+    id: result
+    attributes:
+      label: Did it work?
+      options:
+        - Yes, everything worked
+        - Partly
+        - No
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: What worked, what didn't, and any setting you had to change in ManualGearbox.ini.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Drag ManualGearbox.log here. It lists the controllers the mod found.
+      render: text

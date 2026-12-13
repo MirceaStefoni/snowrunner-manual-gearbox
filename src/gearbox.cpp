@@ -8,6 +8,7 @@
 #include "model.hpp"
 #include <windows.h>
 #include <algorithm>
+#include <cstdio>
 #include <atomic>
 #include <cmath>
 #include <mutex>
@@ -25,18 +26,23 @@ std::recursive_mutex mutex;
 std::atomic<void*> engaged{};
 std::atomic<int> expected{};
 std::atomic<void*> vehicle{};
-DWORD owner{};
-DWORD ticker{};
 std::uint64_t vehicle_since{};
-std::uint64_t last_tick{};
 bool manual{};
 bool started{};
 int count{};
 int caps{};
 Gear selected{};
-bool low_power{};
+double normal_power{1.0};
 bool lever{};
+int grabs{};
+double last_tick{};
 Gate gate;
+
+Tuning tuning() {
+    Tuning result;
+    result.snap = config().mouse.snap;
+    return result;
+}
 
 bool is_low(Mode mode) {
     return mode == Mode::Low || mode == Mode::LowPlus || mode == Mode::LowMinus;
@@ -81,24 +87,24 @@ std::string ranges() {
     return text.empty() ? " none" : text;
 }
 
+std::string power_text(float value) {
+    char text[16]{};
+    std::snprintf(text, sizeof(text), "%.2f", value);
+    return text;
+}
+
 bool apply(void* truck, Gear target) {
     const int index = native_index(target);
     bool ok = false;
-    if (is_low(target.mode)) {
-        ok = game::shift(truck, 1) || game::gear(truck) == 1;
-        if (ok) game::power(truck, float(low_coefficient(target.mode)));
-    } else {
-        if (low_power && target.mode != Mode::Neutral) game::automatic(truck);
-        if (target.mode == Mode::Reverse) ok = game::reverse(truck);
-        else if (target.mode == Mode::High) ok = game::high(truck);
-        else ok = game::shift(truck, index);
-        ok = ok || game::gear(truck) == index;
-    }
+    if (is_low(target.mode)) ok = game::shift(truck, 1) || game::gear(truck) == 1;
+    else if (target.mode == Mode::Reverse) ok = game::reverse(truck) || game::gear(truck) == index;
+    else if (target.mode == Mode::High) ok = game::high(truck) || game::gear(truck) == index;
+    else ok = game::shift(truck, index) || game::gear(truck) == index;
     if (!ok) return false;
+    if (target.mode != Mode::Neutral) game::power(truck, float(is_low(target.mode) ? low_coefficient(target.mode) : normal_power));
+    if (!(selected == target)) log("Gear " + describe(target) + ", power " + power_text(game::power_coefficient(truck)));
     selected = target;
     expected = index;
-    if (is_low(target.mode)) low_power = true;
-    else if (target.mode != Mode::Neutral) low_power = false;
     return true;
 }
 
@@ -117,11 +123,14 @@ Gear adopt(void* truck) {
 
 void engage(void* truck) {
     const Gear start = adopt(truck);
-    low_power = is_low(start.mode) || !game::automatic_mode(truck);
+    const float power = game::power_coefficient(truck);
+    normal_power = game::automatic_mode(truck) && power >= 1.0f && power <= 1.2f ? power : 1.0;
+    log("Power in automatic " + power_text(power) + ", manual gears use " + power_text(float(normal_power)));
     if (!apply(truck, start)) apply(truck, Gear{});
     engaged = truck;
     gate.configure(count, caps);
-    gate.begin(selected);
+    gate.tune(tuning());
+    gate.place(selected);
     lever = false;
     log("Manual gearbox on: " + std::to_string(count) + " gears, ranges" + ranges() + ", in " + describe(selected));
 }
@@ -129,7 +138,10 @@ void engage(void* truck) {
 void release(void* truck, bool to_automatic) {
     engaged = nullptr;
     lever = false;
-    if (to_automatic && selected.mode != Mode::Reverse && selected.mode != Mode::Neutral) game::automatic(truck);
+    if (to_automatic && selected.mode != Mode::Reverse && selected.mode != Mode::Neutral) {
+        game::power(truck, float(normal_power));
+        game::automatic(truck);
+    }
     log(to_automatic ? "Manual gearbox off, automatic restored" : "Manual gearbox paused");
 }
 
@@ -141,35 +153,36 @@ Gear sequential(int steps) {
     return next ? Gear{Mode::Forward, next} : Gear{};
 }
 
-void drive(void* truck, const input::Frame& frame, const bridge::Report& hud, double elapsed, std::uint64_t now) {
+void drive(void* truck, const input::Frame& frame, const bridge::Report& hud, double seconds) {
     const bool usable = hud.shown && input::focused();
     const bool held = usable && frame.lever;
-    if (held != lever) {
-        gate.begin(selected);
-        lever = held;
+    if (held && !lever) {
+        gate.grab();
+        ++grabs;
     }
+    if (!held && lever) gate.release();
+    lever = held;
     std::optional<Gear> request;
-    bool moved = false;
     if (usable && frame.direct) {
         request = frame.gear.mode == Mode::Forward && frame.gear.number > count ? Gear{} : frame.gear;
     } else if (usable && frame.sequential) {
         request = sequential(frame.sequential);
-    } else if (held && (frame.mouse_x || frame.mouse_y || frame.gate_x || frame.gate_y)) {
-        const double scale = std::clamp(hud.scale, 0.05, 4.0) / config().mouse.sensitivity;
+    }
+    if (request) {
+        if (!(*request == selected) && available(*request)) apply(truck, *request);
+        gate.place(selected);
+        return;
+    }
+    const bool moving = held && (frame.mouse_x || frame.mouse_y || frame.gate_x || frame.gate_y);
+    if (moving) {
+        const double gain = config().mouse.sensitivity;
         const double c = std::cos(hud.angle), s = std::sin(hud.angle);
-        const double x = (c * frame.mouse_x + s * frame.mouse_y) / scale + frame.gate_x;
-        const double y = (-s * frame.mouse_x + c * frame.mouse_y) / scale + frame.gate_y;
-        request = gate.move(x, y, now);
-        moved = true;
+        gate.push((c * frame.mouse_x + s * frame.mouse_y) * gain + frame.gate_x, (-s * frame.mouse_x + c * frame.mouse_y) * gain + frame.gate_y);
     }
-    if (request && available(*request) && !(*request == selected)) {
-        if (apply(truck, *request)) {
-            if (!moved) gate.begin(selected);
-        } else {
-            gate.begin(selected);
-        }
+    const Gear gear = gate.update(seconds, held, moving);
+    if (!(gear == selected)) {
+        if (!available(gear) || !apply(truck, gear)) gate.place(selected);
     }
-    gate.animate(elapsed);
 }
 
 void publish() {
@@ -180,6 +193,7 @@ void publish() {
     state.mode = int(selected.mode);
     state.gear = selected.number;
     state.lever = lever;
+    state.grab = grabs;
     state.cursor_x = gate.x();
     state.cursor_y = gate.y();
     bridge::publish(state);
@@ -187,32 +201,12 @@ void publish() {
 
 }
 
-void on_vehicle(void* next) {
+void service() {
     std::lock_guard lock(mutex);
-    owner = GetCurrentThreadId();
-    if (next == vehicle.load()) return;
-    engaged = nullptr;
-    vehicle = next;
-    ticker = 0;
-    vehicle_since = GetTickCount64();
-    selected = {};
-    lever = false;
-    publish();
-}
-
-void on_tick(void* truck, int gears) {
-    if (!truck || truck != vehicle.load()) return;
-    std::lock_guard lock(mutex);
-    if (truck != vehicle.load()) return;
-    if (!ticker) {
-        ticker = GetCurrentThreadId();
-        log(ticker == owner ? "Gearbox updates run on the vehicle thread" : "Gearbox updates run on a separate game thread");
-    }
-    if (GetCurrentThreadId() != ticker) return;
     const auto now = GetTickCount64();
-    if (now - last_tick < 4) return;
-    const double elapsed = std::clamp((now - last_tick) / 1000.0, 0.0, 0.05);
-    last_tick = now;
+    const double clock = input::seconds();
+    const double seconds = last_tick > 0 ? std::clamp(clock - last_tick, 0.0, 0.1) : 0.0;
+    last_tick = clock;
     if (!started) {
         manual = config().start_manual;
         started = true;
@@ -222,9 +216,24 @@ void on_tick(void* truck, int gears) {
         manual = !manual;
         log(manual ? "Manual mode selected" : "Automatic mode selected");
     }
+    void* truck = game::current_vehicle();
+    if (truck != vehicle.load()) {
+        engaged = nullptr;
+        vehicle = truck;
+        vehicle_since = now;
+        selected = {};
+        lever = false;
+    }
+    if (!truck || !game::valid(truck)) {
+        if (engaged.load()) engaged = nullptr;
+        publish();
+        return;
+    }
+    const int gears = game::max_gear(truck);
+    if (now == vehicle_since) log("Truck detected with " + std::to_string(gears) + " gears, " + (manual ? "manual" : "automatic") + " mode");
     const auto hud = bridge::report();
     const bool active = engaged.load() == truck;
-    const bool wanted = manual && hud.alive && hud.caps >= 0 && gears >= 1 && now - vehicle_since > 400 && game::valid(truck);
+    const bool wanted = manual && hud.alive && hud.caps >= 0 && gears >= 1 && now - vehicle_since > 400;
     if (wanted && !active) {
         count = gears;
         caps = hud.caps;
@@ -238,9 +247,10 @@ void on_tick(void* truck, int gears) {
         if (!available(selected)) apply(truck, Gear{});
         expected = native_index(selected);
         gate.configure(count, caps);
-        gate.begin(selected);
+        gate.tune(tuning());
+        gate.place(selected);
     }
-    if (engaged.load() == truck) drive(truck, frame, hud, elapsed, now);
+    if (engaged.load() == truck) drive(truck, frame, hud, seconds);
     publish();
 }
 

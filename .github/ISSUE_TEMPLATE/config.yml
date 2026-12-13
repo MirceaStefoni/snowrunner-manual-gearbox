@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Install guide and troubleshooting
+    url: https://github.com/MirceaStefoni/snowrunner-manual-gearbox#install
+    about: Most install problems are covered in the README.
+  - name: Report a security problem
+    url: https://github.com/MirceaStefoni/snowrunner-manual-gearbox/security/advisories/new
+    about: Please report security problems privately, not in a public issue.

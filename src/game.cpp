@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <MinHook.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <sstream>
@@ -26,6 +27,7 @@ constexpr std::uintptr_t owner_offset = 0x30;
 constexpr std::uintptr_t power_offset = 0x38;
 constexpr std::uintptr_t auto_offset = 0x3C;
 constexpr std::uintptr_t gear_offset = 0x70;
+constexpr std::uintptr_t gears_offset = 0x58;
 constexpr char action_type[] = ".?AVcombineTruckAction@combine@@";
 
 ShiftFn shift_gear{};
@@ -38,6 +40,7 @@ RangeFn shift_to_reverse{};
 RangeFn shift_to_high{};
 
 std::uintptr_t image_begin{}, image_end{};
+std::atomic<std::uintptr_t> truck_control{};
 std::vector<std::pair<std::uintptr_t, std::uintptr_t>> code;
 thread_local int internal{};
 
@@ -146,19 +149,8 @@ void hook_set_power_coef(void* vehicle, float coefficient) {
 }
 
 void hook_set_current_vehicle(void* control, void* vehicle) {
+    truck_control = reinterpret_cast<std::uintptr_t>(control);
     set_current_vehicle(control, vehicle);
-    std::uintptr_t current{};
-    read(reinterpret_cast<std::uintptr_t>(control) + 8, current);
-    gearbox::on_vehicle(reinterpret_cast<void*>(current));
-}
-
-int hook_get_max_gear(const void* vehicle) {
-    const int count = get_max_gear(vehicle);
-    if (!internal) {
-        Internal guard;
-        gearbox::on_tick(const_cast<void*>(vehicle), count);
-    }
-    return count;
 }
 
 struct Target {
@@ -189,7 +181,7 @@ bool attach() {
         {"SetCurrentVehicle", "48 8B C4 53 57 48 81 EC 98 00 00 00 48 8B FA 48 8B D9 48 39 51 08 0F 84 ? ? ? ? 48 89 68 E8 48 83 C1 70 48 89 70 E0 4C 89 70 D8 4C 89 78 D0",
          reinterpret_cast<void*>(&hook_set_current_vehicle), reinterpret_cast<void**>(&set_current_vehicle)},
         {"GetMaxGear", "48 8B 41 68 48 8B 50 58 48 8B 48 60 48 3B D1 75 ? 33 C0 C3 48 2B CA 48 C1 F9 02 8D 41 FE",
-         reinterpret_cast<void*>(&hook_get_max_gear), reinterpret_cast<void**>(&get_max_gear)},
+         nullptr, reinterpret_cast<void**>(&get_max_gear)},
         {"ShiftToReverse", "BA FF FF FF FF E9 ? ? ? ? CC", nullptr, reinterpret_cast<void**>(&shift_to_reverse)},
         {"ShiftToHigh", "40 53 48 83 EC 20 48 8B D9 E8 ? ? ? ? 48 8B CB 8D 50 01 48 83 C4 20 5B", nullptr, reinterpret_cast<void**>(&shift_to_high)},
     }};
@@ -232,6 +224,20 @@ bool attach() {
     for (auto* address : created) MH_RemoveHook(address);
     log("Gearbox hooks could not be installed");
     return false;
+}
+
+void* current_vehicle() {
+    std::uintptr_t vehicle{};
+    const auto control = truck_control.load();
+    return control && read(control + 8, vehicle) ? reinterpret_cast<void*>(vehicle) : nullptr;
+}
+
+int max_gear(void* vehicle) {
+    std::array<std::uintptr_t, 2> range{};
+    const auto action = action_of(vehicle);
+    if (!action || !read(action + gears_offset, range) || range[1] < range[0]) return 0;
+    const auto entries = (range[1] - range[0]) / 4;
+    return entries >= 3 && entries <= 64 ? int(entries) - 2 : 0;
 }
 
 bool valid(void* vehicle) {

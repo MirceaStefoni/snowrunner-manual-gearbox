@@ -14,5 +14,7 @@
   "unit": 2.8,
   "footer_y": 410,
   "anchor_x": 110,
-  "anchor_y": 60
+  "anchor_y": 60,
+  "fit_width": 480,
+  "node_radius": 28
 }

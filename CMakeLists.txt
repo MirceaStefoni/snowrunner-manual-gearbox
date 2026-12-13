@@ -58,3 +58,11 @@ target_compile_options(manual_gearbox PRIVATE -Wall -Wextra -Wno-cast-function-t
 target_link_libraries(manual_gearbox PRIVATE minhook miniz dinput8 dxguid ole32 xinput1_4 user32)
 target_link_options(manual_gearbox PRIVATE -static-libgcc -static-libstdc++ -static -s)
 set_target_properties(manual_gearbox PROPERTIES PREFIX "" OUTPUT_NAME "dinput8")
+
+add_executable(gearbox_lab WIN32 lab/main.cpp src/gate.cpp src/config.cpp)
+add_dependencies(gearbox_lab generated_headers)
+target_include_directories(gearbox_lab PRIVATE src "${GENERATED}")
+target_compile_definitions(gearbox_lab PRIVATE NOMINMAX UNICODE _UNICODE)
+target_compile_options(gearbox_lab PRIVATE -Wall -Wextra -O2)
+target_link_libraries(gearbox_lab PRIVATE gdiplus winmm shell32 user32)
+target_link_options(gearbox_lab PRIVATE -municode -static-libgcc -static-libstdc++ -static)

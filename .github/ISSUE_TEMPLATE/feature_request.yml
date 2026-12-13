@@ -1,0 +1,11 @@
+name: Feature request
+description: An idea for the mod.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: What you would like and how you would use it in game.
+    validations:
+      required: true

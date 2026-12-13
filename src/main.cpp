@@ -2,6 +2,7 @@
 #include "config.hpp"
 #include "file_hooks.hpp"
 #include "game.hpp"
+#include "gearbox.hpp"
 #include "hud_pak.hpp"
 #include "input.hpp"
 #include "log.hpp"
@@ -45,7 +46,10 @@ std::filesystem::path module_path(HMODULE module) {
 DWORD WINAPI start(void*) {
     files::hook_kernel();
     input::start();
-    if (game::attach()) log("Manual gearbox ready");
+    if (game::attach()) {
+        input::run(&gearbox::service);
+        log("Manual gearbox ready");
+    }
     else log("This game version is not supported yet; the gearbox stays automatic");
     return 0;
 }
@@ -96,7 +100,9 @@ HRESULT WINAPI DirectInput8Create(HINSTANCE instance, DWORD version, REFIID iid,
         if (out) *out = nullptr;
         return E_FAIL;
     }
-    return fn(instance, version, iid, out, outer);
+    const HRESULT result = fn(instance, version, iid, out, outer);
+    if (SUCCEEDED(result) && out && *out && !outer && (iid == mg::input::directinput_w || iid == mg::input::directinput_a)) mg::input::watch(*out);
+    return result;
 }
 
 HRESULT WINAPI DllCanUnloadNow() {

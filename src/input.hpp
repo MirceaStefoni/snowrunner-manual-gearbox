@@ -1,5 +1,6 @@
 #pragma once
 #include "model.hpp"
+#include <windows.h>
 
 namespace mg::input {
 
@@ -14,8 +15,12 @@ struct Frame {
 };
 
 void start();
+void run(void (*tick)());
 Frame take();
-void hud_mouse(double dx, double dy);
+double seconds();
+void watch(void* object);
+extern const GUID directinput_w;
+extern const GUID directinput_a;
 bool focused();
 
 }

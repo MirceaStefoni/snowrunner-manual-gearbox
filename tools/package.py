@@ -22,24 +22,26 @@ INSTALL = """Manual Gearbox for SnowRunner {version}
 
 Install
 1. Open the SnowRunner folder. In Steam: right-click SnowRunner > Manage > Browse local files.
-2. Open Sources\\Bin (the folder that contains SnowRunner.exe).
+2. Open Sources\\Bin, the folder that contains SnowRunner.exe.
+   Default Steam path: C:\\Program Files (x86)\\Steam\\steamapps\\common\\SnowRunner\\Sources\\Bin
 3. Copy dinput8.dll and ManualGearbox.ini into that folder.
 4. Start the game. The first start after installing or after a game update takes a few extra seconds.
 
 Drive
-Trucks start with the stock automatic gearbox. Press F8 to switch to manual and F8 again to go back.
-In manual, hold Shift and move the mouse to move the gear lever through the H pattern.
+Trucks start with the stock automatic gearbox. Press F8 in a truck to switch to manual, and F8 again to go back.
+In manual, hold Shift and move the mouse. The knob slides along the gate lines and snaps into the gears.
 Set StartInManual=1 in ManualGearbox.ini to start in manual every time.
-All controls and settings are in ManualGearbox.ini.
+Sensitivity and SnapRadius under [Mouse] change how the knob feels.
+Only mouse shifting has been tested. Keyboard, controller and wheel are in, but not tested yet.
 
 Uninstall
 Delete dinput8.dll and ManualGearbox.ini from Sources\\Bin.
-Optionally delete %LOCALAPPDATA%\\SnowRunnerManualGearbox (log and HUD cache).
+You can also delete %LOCALAPPDATA%\\SnowRunnerManualGearbox (log and HUD cache).
 
 Log
 %LOCALAPPDATA%\\SnowRunnerManualGearbox\\ManualGearbox.log
 
-Project page: https://github.com/MirceaStefoni/snowrunner-manual-gearbox
+Project page and bug reports: https://github.com/MirceaStefoni/snowrunner-manual-gearbox
 """
 
 
